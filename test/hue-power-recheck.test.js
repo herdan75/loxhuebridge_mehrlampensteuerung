@@ -1,0 +1,141 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fixture = require('./helpers/hue-runtime.cjs');
+
+// Virtual time, real command queue and Hue response parsing; no network or hardware.
+async function setup(t, { failure = 'communication', readAgain, failRepair = false, holdPut } = {}) {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+    const entries = ['top', 'bottom', 'other'].map(id => ({
+        hue_uuid: id, hue_type: 'light', loxone_name: id, power_switched: true,
+        multi_sync: true, multi_sync_group: 'a', sync_cluster: id === 'other' ? 'other' : 'Datura'
+    }));
+    const levels = { top: 80, bottom: 31, other: 45 };
+    const counts = {};
+    let injected = false;
+    const ok = state => ({ data: { data: state ? [state] : [] } });
+    const light = brightness => ({ on: { on: true }, dimming: { brightness } });
+    const f = fixture(t, { mapping: entries,
+        get: async url => {
+            if (url.endsWith('/device')) return { data: { data: entries.map(({ hue_uuid: id }) => ({
+                id: 'd-' + id, services: [{ rid: id, rtype: 'light' }, { rid: 'radio-' + id, rtype: 'zigbee_connectivity' }]
+            })) } };
+            if (url.includes('/zigbee_connectivity/')) return ok({ status: 'connected' });
+            const id = url.split('/').at(-1);
+            if (!Object.hasOwn(levels, id)) return ok();
+            counts[id] = (counts[id] || 0) + 1;
+            if (counts[id] === 1 || !readAgain) return ok(light(levels[id]));
+            return ok(await readAgain(id, light));
+        },
+        put: (n, url) => {
+            if (url.endsWith('/hold')) return holdPut();
+            if (url.endsWith('/top') && !injected && failure) {
+                injected = true;
+                if (failure === 'rate') throw Object.assign(new Error('rate'), { response: { status: 429 } });
+                return { data: { errors: [{ error_code: 'communication_error' }] } };
+            }
+            if (failRepair && counts.bottom >= 2 && url.endsWith('/bottom')) {
+                return { data: { errors: [{ error_code: 'communication_error' }] } };
+            }
+            return ok();
+        }
+    });
+    const advance = async ms => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 20) {
+            t.mock.timers.tick(20);
+            for (let i = 0; i < 40; i++) await Promise.resolve();
+        }
+    };
+    const putValues = id => f.calls.puts.filter(call => call.uuid === id)
+        .map(call => call.payload.on.on ? call.payload.dimming?.brightness : 0);
+    await f.hue.buildDeviceMap();
+    for (const e of entries) await f.hue.executeCommand(e, String(levels[e.hue_uuid]));
+    return { ...f, counts, advance, putValues, bottom: entries[1] };
+}
+
+test('Fehler oben, Rückfall nur unten: zwei getrennte Nachkontrollen, genau eine Korrektur', async t => {
+    const f = await setup(t, { readAgain: (id, light) => light(id === 'bottom' ? 0 : 79.84), failRepair: true });
+    await f.advance(1600);
+    assert.deepEqual(f.counts, { top: 1, bottom: 1, other: 1 });
+    assert.ok(f.hue.getLampDiagnostics().every(row => row.startupStatus === 'confirmed'));
+    assert.deepEqual(f.putValues('other'), [45]);
+    assert.deepEqual(f.putValues('bottom'), [31]);
+    await f.advance(6000);
+    assert.deepEqual(f.counts, { top: 2, bottom: 2, other: 1 });
+    assert.deepEqual(f.putValues('bottom'), [31, 31], 'kein dritter PUT, auch wenn die Korrektur scheitert');
+    assert.deepEqual(f.putValues('top'), [80, 80], 'nur Netzstart-Retry, keine Korrektur');
+    assert.equal(f.config.statusCache.bottom.bri, 0, 'der gesendete Sollwert ist kein Istwert');
+});
+
+test('beide Teile fallen zurück: jeder erhält nur seine eigene Helligkeit', async t => {
+    const f = await setup(t, { readAgain: (_, light) => light(0) });
+    await f.advance(7000);
+    assert.deepEqual(f.putValues('top'), [80, 80, 80]);
+    assert.deepEqual(f.putValues('bottom'), [31, 31]);
+    assert.deepEqual(f.putValues('other'), [45]);
+});
+
+for (const failure of [false, 'rate']) {
+    test('kein zusätzlicher GET ohne Kommunikationsfehler: ' + failure, async t => {
+        const f = await setup(t, { failure });
+        await f.advance(7000);
+        assert.deepEqual(f.counts, { top: 1, bottom: 1, other: 1 });
+    });
+}
+
+test('unvollständiger oder fehlgeschlagener GET löst keine Korrektur aus', async t => {
+    const f = await setup(t, { readAgain: id => {
+        if (id === 'top') throw new Error('GET failed');
+        return { on: { on: false } };
+    } });
+    await f.advance(7000);
+    assert.equal(f.counts.top, 2);
+    assert.equal(f.counts.bottom, 2);
+    assert.deepEqual(f.putValues('top'), [80, 80]);
+    assert.deepEqual(f.putValues('bottom'), [31]);
+});
+
+test('Aus vor der Nachkontrolle verwirft nur den Timer dieser Lampe', async t => {
+    const f = await setup(t, { readAgain: (_, light) => light(0) });
+    await f.advance(1600);
+    await f.hue.executeCommand(f.bottom, '0');
+    await f.advance(6000);
+    assert.equal(f.counts.bottom, 1);
+    assert.deepEqual(f.putValues('bottom'), [31, 0]);
+    assert.deepEqual(f.putValues('top'), [80, 80, 80]);
+});
+
+test('Dimmen während der Nachkontrolle wartet nicht auf den GET und gewinnt gegen dessen Antwort', async t => {
+    let release, reads = 0;
+    const f = await setup(t, { readAgain: (id, light) => {
+        if (id === 'bottom' && ++reads === 1) return new Promise(resolve => { release = () => resolve(light(0)); });
+        return light(id === 'top' ? 80 : 65);
+    } });
+    await f.advance(3200);
+    assert.ok(release);
+    await f.hue.executeCommand(f.bottom, '65');
+    await f.advance(650);
+    assert.deepEqual(f.putValues('bottom'), [31, 65]);
+    release();
+    await f.advance(5000);
+    assert.deepEqual(f.putValues('bottom'), [31, 65]);
+    assert.equal(f.config.statusCache.bottom.bri, 65);
+});
+
+test('Aus nach abweichendem GET verwirft auch einen bereits eingereihten Korrektur-PUT', async t => {
+    let release;
+    const f = await setup(t, { readAgain: (id, light) => light(id === 'bottom' ? 0 : 80),
+        holdPut: () => new Promise(resolve => { release = () => resolve({ data: {} }); }) });
+    await f.advance(1600);
+    const blocked = f.hue._internals.updateLightWithQueue('hold', 'light', { on: { on: true } }, 'hold',
+        null, { powerManaged: true, powerDeadline: Date.now() + 5000 });
+    await f.advance(1600);
+    assert.ok(release);
+    assert.equal(f.counts.bottom, 2);
+    assert.deepEqual(f.hue.getLampDiagnostics().find(row => row.name === 'bottom').letzteVerifikation.abweichungen, ['bri=0 statt 31']);
+    assert.deepEqual(f.putValues('bottom'), [31]);
+    await f.hue.executeCommand(f.bottom, '0');
+    release();
+    await f.advance(6000);
+    await blocked;
+    assert.deepEqual(f.putValues('bottom'), [31, 0]);
+});

@@ -1,3 +1,9 @@
+## [2.5.17-dev] - 2026-12-02
+### Netzstart: Nur abweichende Lampenteile nachsteuern
+- Nach einem Kommunikationsfehler beim Einschalten werden netzgeschaltete Teile desselben Multi-Sync-Clusters einzeln nachgelesen. Die Prüfung läuft im Hintergrund, rund zwei Sekunden nach der ersten Bestätigung und nicht vor Ende des Übergangs. Ein fehlerfreier Start oder eine reine Ratenbegrenzung (HTTP 429) löst diese zusätzliche Prüfung nicht aus.
+- Nur eine gemessene Abweichung führt zu einer einzelnen Korrektur mit dem Sollwert der Lampe. Ein unvollständiger oder fehlgeschlagener Lesezugriff löst keinen Schaltbefehl aus. Ein neuerer Schalt- oder Dimmbefehl verwirft eine ausstehende Korrektur, auch wenn sie bereits in der Warteschlange liegt.
+- Regressionstests mit simulierten Hue-Antworten decken getrennte Sollwerte, einen oder zwei abweichende Lampenteile sowie neuere Befehle vor, während und nach der Zustandsabfrage ab. Einstellungen und Zuordnungen werden nicht migriert.
+
 ## [2.5.16-dev] - 2026-11-26
 ### Übergangszeit pro Lampe
 - Optionales Zahlenfeld mit Infobutton in den Gerätedetails einzelner Lampen. Leer übernimmt die globale Übergangszeit, `0` bedeutet sofort, eigene Werte sind von 1 bis 60000 ms möglich. Dynamics ignorieren hat Vorrang, ohne den gespeicherten eigenen Wert zu löschen.

@@ -10,9 +10,14 @@ Sie ermöglicht eine extrem schnelle, lokale Steuerung ohne Cloud-Verzögerung u
 
 ---
 
-## 🚀 Features V2.5.16-dev Mehrlampensteuerung
+## 🚀 Features V2.5.17-dev Mehrlampensteuerung
 
-`main` bleibt auf dem stabilen Stand `2.5.15`. `develop` (`2.5.16-dev`) ergänzt eine optionale Übergangszeit pro einzelner Lampe. Die bisherigen Sicherheitskorrekturen sind auf beiden Branches enthalten; diese neue Funktion wird zunächst nur auf `develop` angeboten.
+`main` bleibt bei `2.5.15`. `develop` enthält zusätzlich die einstellbare Übergangszeit pro Lampe und die Netzstart-Nachkontrolle.
+
+### Änderungen in 2.5.17-dev
+
+- Meldet Hue beim Netzstart einen Kommunikationsfehler, prüft die Bridge die betroffenen netzgeschalteten Lampenteile nach. Sie korrigiert nur Teile, deren gemeldeter Zustand vom Soll abweicht, jeweils höchstens einmal. Der erste Einschaltbefehl wird nicht verzögert.
+- **Kaltstart prüfen:** Nach dem Einschalten die gemeldete Helligkeit jedes Teils mit seinem Szenenwert vergleichen. Im Protokoll steht bei einer angeforderten Korrektur `Netzstart-Nachkontrolle` mit dem Lampennamen. Stimmen die Werte, bleibt das Protokoll an dieser Stelle still. Neue Schalt- oder Dimmbefehle haben Vorrang.
 
 ### Änderungen in 2.5.16-dev
 
@@ -242,7 +247,7 @@ Dieses Repository verwendet zwei Branches:
 | Branch | Version | Zweck |
 | --- | --- | --- |
 | `main` | `2.5.15` | Stabiler Stand für den normalen Betrieb, einschließlich Netzstart-Behandlung, Sicherheitskorrekturen, Statusabgleich und Live-Diagnose |
-| `develop` | `2.5.16-dev` | Entwicklungsstand mit zusätzlicher Übergangszeit pro Lampe; enthält alle Korrekturen aus `main` |
+| `develop` | `2.5.17-dev` | Individuelle Übergangszeit pro Lampe und gezielte Nachkontrolle nach Netzstart-Kommunikationsfehlern |
 
 Wenn kein Branch angegeben wird, wird normalerweise `main` installiert. Das ist die empfohlene Variante für den normalen Betrieb.
 
@@ -270,7 +275,7 @@ docker compose up -d --build
 Danach im Webinterface unter **System** prüfen:
 
 ```text
-Version: 2.5.16-dev
+Version: 2.5.17-dev
 ```
 
 ### Zurück auf main
@@ -478,6 +483,8 @@ Wenn der Wandschalter gleichzeitig Strom und Loxone-Lichtbefehl auslöst, kann d
 Nur der neueste Befehl derselben Lampe bleibt gültig. Ein neuer Szenenwert ersetzt den alten Sollwert, ohne eine noch laufende Anlauffrist ständig zu verlängern. **Aus** beendet ausstehende Einschaltwiederholungen und wird ohne Anlaufwartezeit gesendet. Bei vorübergehenden Fehlern (z. B. 429, Timeout oder `communication_error`) erfolgen höchstens drei Ausschaltversuche innerhalb von maximal drei Sekunden, begrenzt durch eine gegebenenfalls kürzere Wiederanlaufzeit. Ein neuer Einschaltbefehl ersetzt wartende Ausschaltversuche. Ein bereits übertragenes Paket lässt sich nicht zurückholen. Neustart beendet alle Startaufträge. Es wird nicht unbegrenzt nachgeregelt. Ein physischer Stromausfall ist erst bekannt, wenn Hue ihn meldet oder ein Befehl scheitert; es gibt keine Rückmeldung vom Netzrelais.
 
 Die Netzstart-Behandlung ersetzt bei aktivierter Option die drei zusätzlichen Funkmaßnahmen dieser Lampe. Ihre gespeicherte Auswahl bleibt erhalten und wird nach Deaktivierung wieder verwendet. Normale Hue-Gruppen/Räume/Zonen bleiben **ein nativer Gruppenbefehl**; anschließend werden nur markierte Mitglieder geprüft und nötigenfalls einzeln korrigiert. Die Anlaufwartezeit verzögert keinen nativen Gruppenbefehl. Effekt-Fallbacks bleiben Einzellichtbefehle; bei Effekten werden Übertragungsfehler wiederholt, aber der sichtbare Effekt wird nicht über `on`/Helligkeit verifiziert. `alert` ist ein einmaliger Hinweis und wird nicht als Netzstart wiederholt.
+
+Nach einem Kommunikationsfehler beim Einschalten liest die Bridge den Zustand der betroffenen netzgeschalteten Lampen rund zwei Sekunden nach der ersten Bestätigung nochmals direkt von Hue, frühestens am Ende des Übergangs. Bei einem gemeinsamen Multi-Sync-Auftrag werden die Teile desselben Clusters geprüft, auch wenn nur ein Teil einen Fehler meldete. Eine passende oder nicht lesbare Antwort löst keinen Schaltbefehl aus. Nur eine gemessene Abweichung wird einmal pro Lampe korrigiert; es wird kein Gruppenbefehl wiederholt. Neuere Schalt- und Dimmbefehle an die Bridge haben Vorrang. Der erste Schaltvorgang wartet nicht auf die Nachkontrolle.
 
 **Geschwindigkeit und Last:** Warte-/Prüftimer laufen außerhalb der gemeinsamen PUT-Warteschlange. Höchstens ein Netzstart-PUT darf neben einem normalen PUT laufen, mit höchstens 1200 ms Request-Timeout (bzw. verbleibender Frist). Normale Einzelbefehle, fünf Multi-Sync-Gruppen und Cluster behalten ihren Zeitplan. Auch Wiederholungen beachten die globale Rate und 429-Pausen. Zusätzliche Nachsteuerungen verbrauchen trotzdem Bridge-/Zigbee-Kapazität; eine unter allen Lastbedingungen völlig unveränderte Reaktionszeit ist daher nicht versprechbar. Die Timing-Vorschau ist weiterhin ein Plan ohne Startverzögerungen, Wiederholungen und tatsächliche Funklaufzeit.
 
