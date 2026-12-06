@@ -10,9 +10,14 @@ Sie ermöglicht eine extrem schnelle, lokale Steuerung ohne Cloud-Verzögerung u
 
 ---
 
-## 🚀 Features V2.5.17-dev Mehrlampensteuerung
+## 🚀 Features V2.5.18-dev Mehrlampensteuerung
 
 `main` bleibt bei `2.5.15`. `develop` enthält zusätzlich die einstellbare Übergangszeit pro Lampe und die Netzstart-Nachkontrolle.
+
+### Änderungen in 2.5.18-dev
+
+- Meldet eine netzgeschaltete Lampe kurz nach einem bestätigten Kaltstart wieder 0 %, prüft die Bridge den betroffenen Teil. Bestätigt Hue beim Nachlesen **AN und 0 %**, kann die Bridge dessen angeforderte Helligkeit einmal erneut senden. Eine bereits erfolgte frühe Korrektur wird nicht wiederholt.
+- **Kaltstart prüfen:** `docker logs --since 15m loxhuebridge 2>&1 | grep 'Netzstart-Nachkontrolle'` zeigt den Lampennamen. `Späte 0 % bestätigt` kennzeichnet die angeforderte Korrektur nach einem späten Rückfall, nicht die Bestätigung ihrer Ausführung. Die separate temporäre Diagnose ist dafür nicht nötig.
 
 ### Änderungen in 2.5.17-dev
 
@@ -247,7 +252,7 @@ Dieses Repository verwendet zwei Branches:
 | Branch | Version | Zweck |
 | --- | --- | --- |
 | `main` | `2.5.15` | Stabiler Stand für den normalen Betrieb, einschließlich Netzstart-Behandlung, Sicherheitskorrekturen, Statusabgleich und Live-Diagnose |
-| `develop` | `2.5.17-dev` | Individuelle Übergangszeit pro Lampe und gezielte Nachkontrolle nach Netzstart-Kommunikationsfehlern |
+| `develop` | `2.5.18-dev` | Individuelle Übergangszeit und gezielte Nachkontrolle pro Lampe, auch bei einem späten Rückfall auf 0 % |
 
 Wenn kein Branch angegeben wird, wird normalerweise `main` installiert. Das ist die empfohlene Variante für den normalen Betrieb.
 
@@ -275,7 +280,7 @@ docker compose up -d --build
 Danach im Webinterface unter **System** prüfen:
 
 ```text
-Version: 2.5.17-dev
+Version: 2.5.18-dev
 ```
 
 ### Zurück auf main
@@ -485,6 +490,8 @@ Nur der neueste Befehl derselben Lampe bleibt gültig. Ein neuer Szenenwert erse
 Die Netzstart-Behandlung ersetzt bei aktivierter Option die drei zusätzlichen Funkmaßnahmen dieser Lampe. Ihre gespeicherte Auswahl bleibt erhalten und wird nach Deaktivierung wieder verwendet. Normale Hue-Gruppen/Räume/Zonen bleiben **ein nativer Gruppenbefehl**; anschließend werden nur markierte Mitglieder geprüft und nötigenfalls einzeln korrigiert. Die Anlaufwartezeit verzögert keinen nativen Gruppenbefehl. Effekt-Fallbacks bleiben Einzellichtbefehle; bei Effekten werden Übertragungsfehler wiederholt, aber der sichtbare Effekt wird nicht über `on`/Helligkeit verifiziert. `alert` ist ein einmaliger Hinweis und wird nicht als Netzstart wiederholt.
 
 Nach einem Kommunikationsfehler beim Einschalten liest die Bridge den Zustand der betroffenen netzgeschalteten Lampen rund zwei Sekunden nach der ersten Bestätigung nochmals direkt von Hue, frühestens am Ende des Übergangs. Bei einem gemeinsamen Multi-Sync-Auftrag werden die Teile desselben Clusters geprüft, auch wenn nur ein Teil einen Fehler meldete. Eine passende oder nicht lesbare Antwort löst keinen Schaltbefehl aus. Nur eine gemessene Abweichung wird einmal pro Lampe korrigiert; es wird kein Gruppenbefehl wiederholt. Neuere Schalt- und Dimmbefehle an die Bridge haben Vorrang. Der erste Schaltvorgang wartet nicht auf die Nachkontrolle.
+
+**Später Rückfall auf 0 %:** Nach einem bestätigten Kaltstart mit positivem Helligkeitssoll beobachtet dieselbe Nachkontrolle die Hue-Ereignisse der einzelnen Lampe bis 15 Sekunden nach Bestätigung bzw. Übergangsende (je nachdem, was später liegt). Meldet Hue 0 %, liest die Bridge den Istwert nochmals. Eine schon geplante frühe Prüfung wird mitgenutzt. Nach der frühen Prüfung wird nur korrigiert, wenn Hue auf die neue Abfrage ausdrücklich **AN und 0 %** zurückgibt. Die Korrektur betrifft nur diesen Lampenteil und zählt zum selben einmaligen Versuch. Ein neuer Befehl verwirft die Prüfung. Ohne 0-%-Ereignis entsteht kein weiterer Abruf; Anlaufwartezeit, Bedienung und Einstellungen ändern sich nicht.
 
 **Geschwindigkeit und Last:** Warte-/Prüftimer laufen außerhalb der gemeinsamen PUT-Warteschlange. Höchstens ein Netzstart-PUT darf neben einem normalen PUT laufen, mit höchstens 1200 ms Request-Timeout (bzw. verbleibender Frist). Normale Einzelbefehle, fünf Multi-Sync-Gruppen und Cluster behalten ihren Zeitplan. Auch Wiederholungen beachten die globale Rate und 429-Pausen. Zusätzliche Nachsteuerungen verbrauchen trotzdem Bridge-/Zigbee-Kapazität; eine unter allen Lastbedingungen völlig unveränderte Reaktionszeit ist daher nicht versprechbar. Die Timing-Vorschau ist weiterhin ein Plan ohne Startverzögerungen, Wiederholungen und tatsächliche Funklaufzeit.
 

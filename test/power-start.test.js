@@ -48,6 +48,22 @@ test('Netzstart: OFF bricht Anlaufwartezeit ab und sendet sofort', async t => {
     assert.equal(f.phases.at(-1), 'off');
 });
 
+test('Warme Gruppenprüfung und bloßer Retry sind kein Kaltstart', async t => {
+    const f = fixture(t);
+    const confirmed = [];
+    const onState = (phase, _, startedCold) => { if (phase === 'confirmed') confirmed.push(startedCold); };
+    f.controller.submit('lamp', f.request({onState}));
+    await f.advance();
+    await f.advance(300);
+    f.controller.submit('lamp', f.request({onState, verifyFirst: true}));
+    await f.advance(300);
+    f.controller.submit('lamp', f.request({onState, send: async n => { if (n === 1) throw Error('429'); }}));
+    await f.advance();
+    await f.advance(250);
+    await f.advance(300);
+    assert.deepEqual(confirmed, [true, false, false]);
+});
+
 test('Netzstart: OFF ersetzt laufendes ON, keine spaete Einschaltwiederholung', async t => {
     const f = fixture(t);
     let release;

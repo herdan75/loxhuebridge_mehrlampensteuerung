@@ -1,3 +1,9 @@
+## [2.5.18-dev] - 2026-12-06
+### Kaltstart: Späten Rückfall auf 0 % prüfen
+- Nach einem bestätigten Kaltstart mit positivem Helligkeitssoll reagiert die Bridge bis 15 Sekunden nach Bestätigung bzw. Übergangsende auf eine Hue-Meldung mit 0 %. Ohne diese Meldung ist keine zusätzliche Abfrage nötig.
+- Eine ausstehende frühe Nachkontrolle wird mitgenutzt. Bei einem späteren Rückfall muss eine neue Abfrage **AN und 0 %** bestätigen. Frühe und späte Prüfung teilen sich einen Korrekturversuch je Lampe und Befehl; neuere Schalt- oder Dimmbefehle haben Vorrang.
+- Keine neue Einstellung, keine Änderung an der konfigurierten Anlaufwartezeit und keine Datenmigration. Regressionstests bilden die getrennten Lampenteile, widersprüchliche bzw. fehlende Hue-Antworten und neue Befehle während der Prüfung nach.
+
 ## [2.5.17-dev] - 2026-12-02
 ### Netzstart: Nur abweichende Lampenteile nachsteuern
 - Nach einem Kommunikationsfehler beim Einschalten werden netzgeschaltete Teile desselben Multi-Sync-Clusters einzeln nachgelesen. Die Prüfung läuft im Hintergrund, rund zwei Sekunden nach der ersten Bestätigung und nicht vor Ende des Übergangs. Ein fehlerfreier Start oder eine reine Ratenbegrenzung (HTTP 429) löst diese zusätzliche Prüfung nicht aus.
