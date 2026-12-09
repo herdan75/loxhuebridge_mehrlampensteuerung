@@ -1,3 +1,9 @@
+## [2.5.19-dev] - 2026-12-09
+### Kaltstart: Ergebnis der 0-%-Korrektur prüfen
+- Nach einer von Hue angenommenen Korrektur wegen **AN und 0 %** prüft die Bridge den betroffenen Lampenteil nach dem Helligkeitsübergang. Nur bei erneut bestätigten 0 % im eingeschalteten Zustand ist ein letzter Korrekturversuch möglich. Danach wird nicht erneut geschaltet.
+- AUS, ein positiver Helligkeitswert, ein unklarer Messwert oder ein neuer Schalt- bzw. Dimmbefehl verhindern diesen Versuch. Das Protokoll unterscheidet zwischen angeforderter Korrektur und gemessenem Ergebnis.
+- Keine neuen Einstellungen, keine Datenmigration und keine Änderung an der Anlaufwartezeit. Tests decken getrennte Lampenteile, verzögerte und widersprüchliche Antworten sowie neue Befehle während der Prüfung und in der Warteschlange ab.
+
 ## [2.5.18-dev] - 2026-12-06
 ### Kaltstart: Späten Rückfall auf 0 % prüfen
 - Nach einem bestätigten Kaltstart mit positivem Helligkeitssoll reagiert die Bridge bis 15 Sekunden nach Bestätigung bzw. Übergangsende auf eine Hue-Meldung mit 0 %. Ohne diese Meldung ist keine zusätzliche Abfrage nötig.

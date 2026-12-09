@@ -72,12 +72,14 @@ test('Fehler oben, Rückfall nur unten: zwei getrennte Nachkontrollen, genau ein
     assert.equal(f.config.statusCache.bottom.bri, 0, 'der gesendete Sollwert ist kein Istwert');
 });
 
-test('beide Teile fallen zurück: jeder erhält nur seine eigene Helligkeit', async t => {
+test('beide Teile bleiben bei 0: jeder erhält maximal zwei Korrekturen mit seiner eigenen Helligkeit', async t => {
     const f = await setup(t, { readAgain: (_, light) => light(0) });
-    await f.advance(7000);
-    assert.deepEqual(f.putValues('top'), [80, 80, 80]);
-    assert.deepEqual(f.putValues('bottom'), [31, 31]);
+    await f.advance(20000);
+    assert.deepEqual(f.counts, { top: 4, bottom: 4, other: 1 });
+    assert.deepEqual(f.putValues('top'), [80, 80, 80, 80]); // initial, startup retry, two corrections
+    assert.deepEqual(f.putValues('bottom'), [31, 31, 31]);
     assert.deepEqual(f.putValues('other'), [45]);
+    assert.equal(f.calls.logs.filter(l => l.args[0].includes('Nach Korrektur 2: bri=0')).length, 2);
 });
 
 for (const failure of [false, 'rate']) {
@@ -101,7 +103,7 @@ test('unvollständiger oder fehlgeschlagener GET löst keine Korrektur aus', asy
 });
 
 test('Aus vor der Nachkontrolle verwirft nur den Timer dieser Lampe', async t => {
-    const f = await setup(t, { readAgain: (_, light) => light(0) });
+    const f = await setup(t, { readAgain: (id, light, n) => light(n === 2 ? 0 : level(id)) });
     await f.advance(1600);
     await f.hue.executeCommand(f.bottom, '0');
     await f.advance(6000);
@@ -150,12 +152,12 @@ const zero = { dimming: { brightness: 0 } };
 const level = id => ({ top: 79.84, bottom: 30.83, other: 45 })[id];
 
 test('Null vor der geplanten frühen Prüfung wird mit demselben GET geprüft', async t => {
-    const f = await setup(t, { listen: true, readAgain: (id, light) => light(id === 'bottom' ? 0 : level(id)) });
+    const f = await setup(t, { listen: true, readAgain: (id, light, n) => light(id === 'bottom' && n === 2 ? 0 : level(id)) });
     await f.advance(1600);
     assert.equal(f.counts.bottom, 1);
     f.event('bottom', zero);
     await f.advance(5000);
-    assert.equal(f.counts.bottom, 2);
+    assert.equal(f.counts.bottom, 3, 'Start, gemeinsame Nachkontrolle und Erfolgskontrolle');
     assert.deepEqual(f.putValues('bottom'), [31, 31]);
 });
 
@@ -208,14 +210,78 @@ test('Bei einem gesunden Kaltstart löst nur die tatsächliche 0-Meldung einen G
     assert.deepEqual(f.putValues('other'), [45]);
 });
 
-test('Eine frühe Korrektur verbraucht auch das Budget der späten 0-Meldung', async t => {
-    const f = await setup(t, { listen: true, readAgain: (id, light) => light(id === 'bottom' ? 0 : level(id)) });
+test('Eine erfolgreiche frühe Korrektur startet bei späterer 0-Meldung keine zweite Prüfreihe', async t => {
+    const f = await setup(t, { listen: true, readAgain: (id, light, n) => light(id === 'bottom' && n === 2 ? 0 : level(id)) });
     await f.advance(6500);
     f.event('bottom', zero);
     await f.advance(1200);
-    assert.equal(f.counts.bottom, 2);
+    assert.equal(f.counts.bottom, 3);
     assert.deepEqual(f.putValues('bottom'), [31, 31]);
+    assert.ok(f.calls.logs.some(l => l.args[0].includes('Korrektur 1 bestätigt')));
 });
+
+test('Datura: nach 600 ms Anlauf und spätem Rückfall nur unten einmal nachsteuern, Übergang abwarten', async t => {
+    const f = await setup(t, { listen: true, delay: 600, readAgain: (id, light, n) =>
+        light(id === 'bottom' && (n === 3 || n === 4) ? 0 : level(id)) });
+    f.bottom.transition_time_ms = 1100;
+    await f.advance(580);
+    assert.equal(f.calls.puts.length, 0);
+    await f.advance(7120);
+    assert.deepEqual(f.counts, { top: 2, bottom: 2, other: 1 });
+    f.event('bottom', zero);
+    await f.advance(1200);
+    assert.deepEqual(f.putValues('bottom'), [31, 31]);
+    assert.equal(f.counts.bottom, 3, 'keine Messung mitten im Übergang');
+    f.event('bottom', zero);
+    await f.advance(3500);
+    f.event('bottom', zero);
+    await f.advance(12000);
+    assert.deepEqual(f.putValues('bottom'), [31, 31, 31]);
+    assert.deepEqual(f.putValues('top'), [80, 80]);
+    assert.deepEqual(f.putValues('other'), [45]);
+    assert.deepEqual(f.counts, { top: 2, bottom: 5, other: 1 });
+    assert.ok(f.calls.logs.some(l => l.args[0].includes('Erneut 0 % bestätigt')));
+    assert.ok(f.calls.logs.some(l => l.args[0].includes('Korrektur 2 bestätigt')));
+});
+
+for (const result of ['Sollwert', 'anderer Dimmwert', 'AUS', 'unvollständig', 'Fehler']) {
+    test('Keine letzte Korrektur nach Rückmeldung: ' + result, async t => {
+        const f = await setup(t, { listen: true, failure: false, readAgain: (id, light, n) => {
+            if (n === 2) return light(0);
+            if (result === 'Fehler') throw new Error('offline');
+            if (result === 'unvollständig') return zero;
+            if (result === 'AUS') return { ...zero, on: { on: false } };
+            return light(result === 'Sollwert' ? level(id) : 0.1);
+        } });
+        await f.advance(5000);
+        f.event('bottom', zero);
+        await f.advance(3000);
+        assert.equal(f.counts.bottom, 3);
+        assert.deepEqual(f.putValues('bottom'), [31, 31]);
+    });
+}
+
+for (const change of ['Aus', 'Dimmen', 'Hue erholt', 'Messung widerspricht Null-Event']) {
+    test('Erfolgskontrolle darf neuen Zustand nicht überschreiben: ' + change, async t => {
+        let release;
+        const f = await setup(t, { failure: false, listen: true, readAgain: (id, light, n) => {
+            if (n === 3) return new Promise(resolve => { release = () =>
+                resolve(light(change === 'Messung widerspricht Null-Event' ? 31 : 0)); });
+            return light(n === 2 ? 0 : 65);
+        } });
+        await f.advance(5000);
+        f.event('bottom', zero);
+        await f.advance(1200);
+        assert.ok(release);
+        if (change === 'Hue erholt') f.event('bottom', { dimming: { brightness: 31 } });
+        else if (change === 'Messung widerspricht Null-Event') f.event('bottom', zero);
+        else await f.hue.executeCommand(f.bottom, change === 'Aus' ? '0' : '65');
+        release();
+        await f.advance(3000);
+        const newValues = change === 'Aus' ? [0] : change === 'Dimmen' ? [65] : [];
+        assert.deepEqual(f.putValues('bottom'), [31, 31, ...newValues]);
+    });
+}
 
 for (const result of ['target', 'other-level', 'off', 'incomplete', 'failed']) {
     test('Späte 0 % genügt nicht: neue Hue-Abfrage ergibt ' + result, async t => {
@@ -267,20 +333,25 @@ for (const change of ['Aus', 'Dimmen', 'Hue erholt']) {
     });
 }
 
-test('Späte Korrektur wartet in der Warteschlange: neuer AUS-Befehl gewinnt', async t => {
-    let release;
-    const f = await setup(t, { listen: true, failure: false, readAgain: (_, light) => light(0),
-        holdPut: () => new Promise(resolve => { release = () => resolve({ data: {} }); }) });
-    await f.advance(7500);
-    const blocked = f.hue._internals.updateLightWithQueue('hold', 'light', { on: { on: true } }, 'hold',
-        null, { powerManaged: true, powerDeadline: Date.now() + 5000 });
-    f.event('bottom', zero);
-    await f.advance(300);
-    assert.equal(f.counts.bottom, 2);
-    assert.deepEqual(f.putValues('bottom'), [31]);
-    await f.hue.executeCommand(f.bottom, '0');
-    release();
-    await f.advance(3000);
-    await blocked;
-    assert.deepEqual(f.putValues('bottom'), [31, 0]);
-});
+for (const attempt of [1, 2]) {
+    test(`Korrektur ${attempt} in der Warteschlange: neuer AUS-Befehl gewinnt`, async t => {
+        let release;
+        const f = await setup(t, { listen: true, failure: false, readAgain: (_, light) => light(0),
+            holdPut: () => new Promise(resolve => { release = () => resolve({ data: {} }); }) });
+        await f.advance(7500);
+        f.event('bottom', zero);
+        if (attempt === 2) await f.advance(300); // let the first correction through
+        const blocked = f.hue._internals.updateLightWithQueue('hold', 'light', { on: { on: true } }, 'hold',
+            null, { powerManaged: true, powerDeadline: Date.now() + 5000 });
+        await f.advance(700);
+        assert.ok(f.calls.logs.some(l => l.args[0].includes(`Korrektur ${attempt} angefordert`)));
+        const sent = attempt === 1 ? [31] : [31, 31];
+        assert.deepEqual(f.putValues('bottom'), sent);
+        await f.hue.executeCommand(f.bottom, '0');
+        release();
+        await f.advance(3000);
+        await blocked;
+        assert.deepEqual(f.putValues('bottom'), [...sent, 0]);
+        assert.equal(f.counts.bottom, attempt + 1);
+    });
+}
